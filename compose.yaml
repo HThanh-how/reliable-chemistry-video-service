@@ -1,0 +1,16 @@
+services:
+  api:
+    build: .
+    ports: ["8000:8000"]
+    environment:
+      APP_ENV: production
+      DATABASE_PATH: /app/data/jobs.db
+      ARTIFACT_DIR: /app/artifacts
+    volumes:
+      - job-data:/app/data
+      - video-artifacts:/app/artifacts
+    restart: unless-stopped
+volumes:
+  job-data:
+  video-artifacts:
+
