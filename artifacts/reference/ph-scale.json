@@ -1,0 +1,7 @@
+{
+  "query": "How does the pH scale work?",
+  "topic": "ph-scale",
+  "generator": "deterministic-v1",
+  "estimated_cost_usd": 0.0,
+  "scenes": 4
+}
