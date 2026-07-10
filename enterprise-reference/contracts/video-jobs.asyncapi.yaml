@@ -1,0 +1,43 @@
+asyncapi: 3.0.0
+info:
+  title: Chemistry Video Job Events
+  version: 1.0.0
+  description: Optional production contract; the challenge runtime does not require a broker.
+channels:
+  videoJobs:
+    address: chemistry.video-jobs.v1
+    messages:
+      requested:
+        $ref: '#/components/messages/VideoJobRequested'
+  videoJobsDlq:
+    address: chemistry.video-jobs.dlq.v1
+    messages:
+      failed:
+        $ref: '#/components/messages/VideoJobRequested'
+operations:
+  processVideoJob:
+    action: receive
+    channel:
+      $ref: '#/channels/videoJobs'
+components:
+  messages:
+    VideoJobRequested:
+      name: VideoJobRequested
+      correlationId:
+        location: $message.header#/traceparent
+      headers:
+        type: object
+        required: [event_id, event_version]
+        properties:
+          event_id: { type: string, format: uuid }
+          event_version: { type: integer, const: 1 }
+          traceparent: { type: string }
+      payload:
+        type: object
+        additionalProperties: false
+        required: [job_id, topic, requested_at]
+        properties:
+          job_id: { type: string, pattern: '^vid_[0-9a-f]{32}$' }
+          topic: { type: string, enum: [ph-scale, covalent-bonds, ionic-vs-covalent] }
+          requested_at: { type: string, format: date-time }
+

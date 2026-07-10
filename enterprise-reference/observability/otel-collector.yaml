@@ -1,0 +1,35 @@
+receivers:
+  otlp:
+    protocols:
+      grpc: {}
+      http: {}
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 512
+  batch: {}
+  resource:
+    attributes:
+      - key: deployment.environment
+        value: production
+        action: upsert
+exporters:
+  otlp:
+    endpoint: ${env:OTEL_BACKEND_ENDPOINT}
+    tls:
+      insecure: false
+  prometheus:
+    endpoint: 0.0.0.0:8889
+  debug:
+    verbosity: basic
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, resource, batch]
+      exporters: [otlp, debug]
+    metrics:
+      receivers: [otlp]
+      processors: [memory_limiter, resource, batch]
+      exporters: [prometheus]
+
