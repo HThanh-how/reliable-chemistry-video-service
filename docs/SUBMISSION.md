@@ -9,7 +9,7 @@
 - [x] Retry, recovery, idempotency, validation, structured failures
 - [x] Tests, lint, CI, Docker, architecture and operations notes
 - [x] Cost and production evolution documented
-- [ ] Push this folder to the candidate's GitHub repository
+- [x] Push to `https://github.com/HThanh-how/reliable-chemistry-video-service`
 - [ ] Grant read access to `praveen.k@growtrics.ai` and `tech@growtrics.ai`
 - [ ] Upload the screen-and-face recording and paste its Google Drive link
 
@@ -24,4 +24,3 @@
 7. Close with the production evolution: Postgres + transactional outbox/broker, managed workers, object storage, signed URLs, OpenTelemetry, and provider quality/cost guardrails.
 
 Record the full screen and face from the beginning of this walkthrough. Verify the Drive link in an incognito window before submitting.
-
