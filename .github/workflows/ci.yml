@@ -16,5 +16,21 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y ffmpeg espeak-ng
       - run: pip install -e ".[dev]"
       - run: ruff check .
+      - run: ruff format --check .
+      - run: python -m compileall -q src scripts
       - run: pytest
-
+      - run: pip-audit . --progress-spinner off
+      - run: docker build --tag chemistry-video-service:ci .
+      - name: Smoke-test container readiness
+        run: |
+          container_id="$(docker run --detach --publish 127.0.0.1:8000:8000 chemistry-video-service:ci)"
+          for attempt in {1..30}; do
+            if curl --fail --silent --show-error http://127.0.0.1:8000/health/ready; then
+              docker rm --force "$container_id"
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs "$container_id"
+          docker rm --force "$container_id"
+          exit 1
