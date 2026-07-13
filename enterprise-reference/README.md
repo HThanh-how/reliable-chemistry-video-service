@@ -30,8 +30,12 @@ Included reference assets:
 
 - `postgres/schema.sql`: job, outbox, attempt and artifact tables with constraints/indexes.
 - `contracts/video-jobs.asyncapi.yaml`: versioned worker event contract.
-- `kubernetes/`: API/worker deployment, service, autoscaling, disruption and network policy examples.
+- `kubernetes/README.md`: an explicit production deployment release gate. Apply-ready
+  manifests are intentionally withheld until the Postgres, broker, object-store, and split
+  API/worker adapters exist.
 - `observability/otel-collector.yaml`: OTLP ingest and trace/metrics pipelines.
 
-These are reviewable blueprints rather than a second half-integrated runtime. Before production use, provision managed PostgreSQL, broker, object storage, identity/secrets, ingress/TLS, and replace placeholder image/secret names through the deployment platform.
-
+These are reviewable blueprints rather than a second half-integrated runtime. Before production
+use, implement the documented adapters, provision managed PostgreSQL, broker, object storage,
+identity/secrets and ingress/TLS, then produce and validate deployment manifests through the
+deployment platform.

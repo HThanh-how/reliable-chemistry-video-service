@@ -18,3 +18,4 @@ def test_real_media_pipeline_contains_audio_and_video(tmp_path):
     generator.validate(artifact)
     assert artifact.stat().st_size > 20_000
     assert artifact.with_suffix(".json").is_file()
+    assert not list((tmp_path / "tmp").rglob("*.pending.*"))

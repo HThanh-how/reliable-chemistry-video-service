@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -19,6 +20,7 @@ class VideoRequest(BaseModel):
 class ErrorDetail(BaseModel):
     code: str
     message: str
+    details: list[dict[str, Any]] | None = None
 
 
 class ApiError(BaseModel):

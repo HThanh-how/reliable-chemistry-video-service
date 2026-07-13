@@ -32,6 +32,7 @@ class DeterministicVideoGenerator:
         output = self.artifact_dir / f"{job_id}.mp4"
         work = self.artifact_dir / "tmp" / job_id
         work.mkdir(parents=True, exist_ok=True)
+        pending_output = work / "artifact.pending.mp4"
         try:
             durations = []
             for index, scene in enumerate(lesson.scenes):
@@ -42,10 +43,11 @@ class DeterministicVideoGenerator:
                 )
                 self._speak(scene.narration, audio)
                 durations.append(max(4.0, self._wav_duration(audio) + 0.4))
-            self._encode(work, output, durations)
-            self.validate(output)
+            self._encode(work, pending_output, durations)
+            self.validate(pending_output)
             manifest = output.with_suffix(".json")
-            manifest.write_text(
+            pending_manifest = work / "manifest.pending.json"
+            pending_manifest.write_text(
                 json.dumps(
                     {
                         "query": lesson.canonical_query,
@@ -58,6 +60,9 @@ class DeterministicVideoGenerator:
                 ),
                 encoding="utf-8",
             )
+            output.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(pending_output, output)
+            os.replace(pending_manifest, manifest)
             return output
         finally:
             shutil.rmtree(work, ignore_errors=True)

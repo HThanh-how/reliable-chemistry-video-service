@@ -3,9 +3,14 @@ from __future__ import annotations
 import sqlite3
 import threading
 from datetime import datetime
+from hashlib import sha256
 from pathlib import Path
 
 from .domain import Job, JobStatus, now_utc
+
+
+class IdempotencyConflictError(ValueError):
+    """Raised when an idempotency key is reused for a different request."""
 
 
 class SqliteJobRepository:
@@ -37,10 +42,12 @@ class SqliteJobRepository:
                 "traceparent": "TEXT",
                 "artifact_sha256": "TEXT",
                 "artifact_size_bytes": "INTEGER",
+                "request_fingerprint": "TEXT",
             }
             for name, definition in additions.items():
                 if name not in columns:
                     db.execute(f"ALTER TABLE jobs ADD COLUMN {name} {definition}")
+            db.execute("UPDATE schema_version SET version=2")
 
     def _connect(self) -> sqlite3.Connection:
         db = sqlite3.connect(self.path, timeout=10)
@@ -62,32 +69,55 @@ class SqliteJobRepository:
         traceparent: str | None = None,
     ) -> tuple[Job, bool]:
         timestamp = now_utc().isoformat()
+        fingerprint = self._request_fingerprint(query, topic)
         with self._lock, self._connect() as db:
-            if key:
-                row = db.execute("SELECT * FROM jobs WHERE idempotency_key=?", (key,)).fetchone()
-                if row:
-                    return self._to_job(row), False
-            db.execute(
+            values = (
+                job_id,
+                key,
+                query,
+                topic,
+                JobStatus.QUEUED,
+                timestamp,
+                timestamp,
+                classifier_version,
+                classification_confidence,
+                classification_reason,
+                traceparent,
+                fingerprint,
+            )
+            if key is None:
+                db.execute(
+                    """INSERT INTO jobs(
+                        id,idempotency_key,query,topic,status,created_at,updated_at,
+                        classifier_version,classification_confidence,classification_reason,
+                        traceparent,request_fingerprint
+                    ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    values,
+                )
+                row = db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+                return self._to_job(row), True
+
+            cursor = db.execute(
                 """INSERT INTO jobs(
                     id,idempotency_key,query,topic,status,created_at,updated_at,
-                    classifier_version,classification_confidence,classification_reason,traceparent
-                ) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
-                (
-                    job_id,
-                    key,
-                    query,
-                    topic,
-                    JobStatus.QUEUED,
-                    timestamp,
-                    timestamp,
-                    classifier_version,
-                    classification_confidence,
-                    classification_reason,
-                    traceparent,
-                ),
+                    classifier_version,classification_confidence,classification_reason,
+                    traceparent,request_fingerprint
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+                ON CONFLICT(idempotency_key) DO NOTHING""",
+                values,
             )
-            row = db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
-        return self._to_job(row), True
+            row = db.execute("SELECT * FROM jobs WHERE idempotency_key=?", (key,)).fetchone()
+            if cursor.rowcount == 1:
+                return self._to_job(row), True
+
+            existing_fingerprint = row["request_fingerprint"] or self._request_fingerprint(
+                row["query"], row["topic"]
+            )
+            if existing_fingerprint != fingerprint:
+                raise IdempotencyConflictError(
+                    "Idempotency key is already associated with a different request"
+                )
+            return self._to_job(row), False
 
     def get(self, job_id: str) -> Job | None:
         with self._connect() as db:
@@ -188,6 +218,18 @@ class SqliteJobRepository:
             return db.execute(
                 "SELECT COUNT(*) FROM jobs WHERE status=?", (JobStatus.QUEUED,)
             ).fetchone()[0]
+
+    def check_writable(self) -> None:
+        """Prove that persistence can acquire a write transaction without mutating job data."""
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("SELECT 1")
+            db.rollback()
+
+    @staticmethod
+    def _request_fingerprint(query: str, topic: str) -> str:
+        canonical = f"{topic}\0{query.strip()}".encode()
+        return sha256(canonical).hexdigest()
 
     @staticmethod
     def _to_job(row: sqlite3.Row) -> Job:

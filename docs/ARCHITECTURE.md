@@ -15,7 +15,7 @@ This slice demonstrates the complete product boundary without paying for or depe
 | `completed` | Valid audio/video artifact published | terminal |
 | `failed` | Attempts exhausted; error is visible | terminal (resubmit creates a new job) |
 
-Persistence occurs before worker notification. Workers poll and atomically claim durable queued rows in a SQLite `BEGIN IMMEDIATE` transaction, so notification loss cannot strand work and concurrent workers cannot claim the same row. SQLite runs in WAL mode with a busy timeout and an explicit schema version. On restart, interrupted `processing` jobs are safely requeued. An idempotency key has a unique database constraint, preventing duplicate work from client retries. Job and request identifiers are separate UUID v4 namespaces; OpenTelemetry propagates W3C trace context across service boundaries.
+Persistence occurs before worker notification. Workers poll and atomically claim durable queued rows in a SQLite `BEGIN IMMEDIATE` transaction, so notification loss cannot strand work and concurrent workers cannot claim the same row. SQLite runs in WAL mode with a busy timeout and an explicit schema version. On single-instance restart, interrupted `processing` jobs are requeued and only the persisted remaining attempt budget is used. An idempotency key has a unique database constraint and request fingerprint: matching retries return the original job while a mismatched payload returns `409`. Job and request identifiers are separate UUID v4 namespaces; OpenTelemetry propagates W3C trace context across service boundaries.
 
 ## Generation stages and guardrails
 
@@ -34,7 +34,9 @@ Failures retry with capped exponential backoff and jitter. Temporary work is cle
 
 At higher load, place an API and worker deployment around Postgres + SQS/Temporal and object storage. Use transactional outbox enqueueing or broker-native deduplication, `SELECT ... FOR UPDATE SKIP LOCKED`/leases for claiming, heartbeat/timeout detection, a dead-letter queue, and signed artifact URLs. Keep the reviewed content as fallback when AI providers time out or fail schema/factual checks. Add provider budgets, circuit breakers, semantic and visual QA, trace propagation, and cost/quality telemetry per stage.
 
-Concrete, non-default reference contracts and deployment manifests live in `enterprise-reference/`. They document the intended evolution but are intentionally excluded from the challenge runtime and its operational dependency set.
+Concrete, non-default reference contracts and a Kubernetes deployment release gate live in
+`enterprise-reference/`. Apply-ready manifests are intentionally deferred until the required
+Postgres, broker, object-store, and split-process adapters exist.
 
 ## Security and privacy
 

@@ -1,3 +1,4 @@
+import re
 from dataclasses import dataclass
 
 
@@ -112,10 +113,20 @@ LESSONS = {
 
 def resolve_lesson(query: str) -> Lesson | None:
     normalized = " ".join(query.lower().strip().rstrip("?.!").split())
-    if "ph" in normalized and "scale" in normalized:
+    tokens = set(re.findall(r"[a-z0-9]+", normalized))
+    if {"ph", "scale"}.issubset(tokens):
         return LESSONS["ph-scale"]
-    if "ionic" in normalized and "covalent" in normalized:
+    comparison_terms = {"compare", "comparison", "difference", "versus", "vs"}
+    bond_terms = {"bond", "bonds", "bonding"}
+    if {"ionic", "covalent"}.issubset(tokens) and tokens.intersection(
+        comparison_terms | bond_terms
+    ):
         return LESSONS["ionic-vs-covalent"]
-    if "covalent" in normalized and ("why" in normalized or "form" in normalized):
+    intent_terms = {"explain", "form", "formed", "formation", "forms", "how", "why"}
+    if (
+        "covalent" in tokens
+        and tokens.intersection(bond_terms)
+        and tokens.intersection(intent_terms)
+    ):
         return LESSONS["covalent-bonds"]
     return None

@@ -2,8 +2,13 @@ from chemistry_video.domain import JobStatus
 
 
 def test_health_and_scalar_docs(client):
-    assert client.get("/health/live").status_code == 200
-    assert client.get("/health/ready").json()["status"] == "ready"
+    live = client.get("/health/live")
+    ready = client.get("/health/ready")
+    metrics = client.get("/metrics")
+    assert live.status_code == 200
+    assert ready.json()["status"] == "ready"
+    assert ready.headers["Cache-Control"] == "no-store"
+    assert metrics.headers["Cache-Control"] == "no-store"
     assert "@scalar/api-reference" in client.get("/docs").text
     assert client.get("/swagger").status_code == 200
 
@@ -23,6 +28,11 @@ def test_openapi_documents_auth_errors_and_poll_headers(client):
     assert "APIKeyHeader" in schema["components"]["securitySchemes"]
     operation = schema["paths"]["/api/v1/videos"]["post"]
     assert "409" in schema["paths"]["/api/v1/videos/{job_id}/artifact"]["get"]["responses"]
+    artifact_content = schema["paths"]["/api/v1/videos/{job_id}/artifact"]["get"]["responses"][
+        "200"
+    ]["content"]
+    assert set(artifact_content) == {"video/mp4"}
+    assert "400" in operation["responses"]
     assert "Location" in operation["responses"]["202"]["headers"]
 
 
@@ -51,6 +61,22 @@ def test_create_list_get_and_idempotency(client):
     }
     assert client.get(f"/api/v1/videos/{first.json()['id']}").status_code == 200
     assert client.get("/api/v1/videos").json()["total"] == 1
+
+
+def test_rejects_idempotency_key_reuse_for_different_request(client):
+    headers = {"Idempotency-Key": "reused-key"}
+    first = client.post(
+        "/api/v1/videos", json={"query": "How does the pH scale work?"}, headers=headers
+    )
+    conflict = client.post(
+        "/api/v1/videos",
+        json={"query": "Why do atoms form covalent bonds?"},
+        headers=headers,
+    )
+
+    assert first.status_code == 202
+    assert conflict.status_code == 409
+    assert conflict.json()["error"]["code"] == "IDEMPOTENCY_KEY_REUSED"
 
 
 def test_rejects_out_of_scope_query(client):

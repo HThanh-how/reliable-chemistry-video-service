@@ -11,4 +11,9 @@ Alert on sustained queue growth, any spike in `failed`, repeated generation retr
 
 ## Recovery
 
-Restarting is safe: queued and processing work is recovered from SQLite. Do not run multiple replicas against the same SQLite file. Back up the database and artifact volume together; sidecar manifests make artifacts auditable. If FFmpeg/TTS is unavailable, readiness remains green but jobs fail with a diagnostic after bounded retries; verify container packages and run a canary request.
+Restarting a single instance recovers queued and interrupted work from SQLite. Do not run multiple
+replicas against the same SQLite file. Back up the database and artifact volume together; sidecar
+manifests make artifacts auditable. Readiness checks database writability, artifact-volume
+writability, worker liveness, FFmpeg/ffprobe, and the platform speech executable. If readiness
+fails, inspect the structured internal exception log, verify container packages and volumes, and
+run a canary request after remediation.

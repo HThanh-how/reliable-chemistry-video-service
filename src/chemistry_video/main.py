@@ -1,6 +1,9 @@
+import asyncio
 import json
 import logging
+import os
 import shutil
+import tempfile
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -12,6 +15,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.security import APIKeyHeader
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from . import __version__
 from .classifier import RuleBasedChemistryClassifier
 from .config import get_settings
 from .domain import (
@@ -26,9 +30,15 @@ from .domain import (
     VideoRequest,
 )
 from .generator import DeterministicVideoGenerator
-from .repository import SqliteJobRepository
+from .repository import IdempotencyConflictError, SqliteJobRepository
 from .service import JobProcessor, new_job_id, new_request_id
-from .telemetry import TraceContextFilter, configure_telemetry, current_trace_id
+from .telemetry import (
+    TraceContextFilter,
+    configure_telemetry,
+    current_trace_id,
+    current_traceparent,
+    shutdown_telemetry,
+)
 
 settings = get_settings()
 repository = SqliteJobRepository(settings.database_path)
@@ -72,6 +82,9 @@ class JsonFormatter(logging.Formatter):
         ):
             if hasattr(record, key):
                 payload[key] = getattr(record, key)
+        if record.exc_info:
+            payload["exception_type"] = record.exc_info[0].__name__
+            payload["exception"] = self.formatException(record.exc_info)
         return json.dumps(payload)
 
 
@@ -86,13 +99,16 @@ async def lifespan(_: FastAPI):
     repository.initialize()
     settings.artifact_dir.mkdir(parents=True, exist_ok=True)
     await processor.start()
-    yield
-    await processor.stop()
+    try:
+        yield
+    finally:
+        await processor.stop()
+        shutdown_telemetry(telemetry_provider)
 
 
 app = FastAPI(
     title=settings.app_name,
-    version="1.0.0",
+    version=__version__,
     description="Asynchronous, reliable, cost-conscious educational video generation.",
     lifespan=lifespan,
     docs_url=None,
@@ -107,6 +123,7 @@ app = FastAPI(
 @app.middleware("http")
 async def request_context(request: Request, call_next):
     request_id = request.headers.get("X-Request-ID", new_request_id())[:80]
+    request.state.request_id = request_id
     begin = time.monotonic()
     response = await call_next(request)
     response.headers["X-Request-ID"] = request_id
@@ -117,8 +134,11 @@ async def request_context(request: Request, call_next):
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "no-referrer"
     response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+    operational_path = request.url.path.startswith("/health/") or request.url.path == "/metrics"
     response.headers["Cache-Control"] = (
-        "no-store" if request.url.path.startswith("/api/") else "public, max-age=3600"
+        "no-store"
+        if request.url.path.startswith("/api/") or operational_path
+        else "public, max-age=3600"
     )
     logging.getLogger("api").info(
         "request",
@@ -163,7 +183,7 @@ async def http_error(_: Request, exc: StarletteHTTPException):
 async def unexpected_error(request: Request, exc: Exception):
     logging.getLogger("api").exception(
         "unhandled_error",
-        extra={"request_id": request.headers.get("X-Request-ID"), "error": str(exc)},
+        extra={"request_id": getattr(request.state, "request_id", None), "error": str(exc)},
     )
     return JSONResponse(
         status_code=500,
@@ -224,6 +244,7 @@ def serialize(job: Job) -> VideoJobResponse:
     dependencies=[Security(require_api_key)],
     responses={
         **ERROR_RESPONSES,
+        400: {"model": ApiError, "description": "Invalid Idempotency-Key header"},
         202: {
             "description": "Job durably accepted",
             "headers": {
@@ -259,16 +280,34 @@ async def create_video(
                 "message": "Idempotency-Key must be at most 128 characters",
             },
         )
-    job, created = repository.create(
-        new_job_id(),
-        payload.query.strip(),
-        classification.lesson.slug,
-        idempotency_key,
-        classifier_version=classification.classifier_version,
-        classification_confidence=classification.confidence,
-        classification_reason=classification.reason,
-        traceparent=traceparent,
-    )
+    if idempotency_key is not None and not idempotency_key.strip():
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "code": "INVALID_IDEMPOTENCY_KEY",
+                "message": "Idempotency-Key must not be empty",
+            },
+        )
+    try:
+        job, created = await asyncio.to_thread(
+            repository.create,
+            new_job_id(),
+            payload.query.strip(),
+            classification.lesson.slug,
+            idempotency_key,
+            classifier_version=classification.classifier_version,
+            classification_confidence=classification.confidence,
+            classification_reason=classification.reason,
+            traceparent=current_traceparent() or traceparent,
+        )
+    except IdempotencyConflictError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "IDEMPOTENCY_KEY_REUSED",
+                "message": "Idempotency-Key is already associated with a different request",
+            },
+        ) from exc
     response.headers["Location"] = f"/api/v1/videos/{job.id}"
     response.headers["Retry-After"] = "3"
     if created:
@@ -311,6 +350,7 @@ def get_video(job_id: str):
 @app.get(
     "/api/v1/videos/{job_id}/artifact",
     tags=["videos"],
+    response_class=FileResponse,
     responses={
         200: {"description": "Generated MP4", "content": {"video/mp4": {}}},
         **ERROR_RESPONSES,
@@ -353,18 +393,32 @@ def live():
 @app.get("/health/ready", tags=["operations"])
 def ready():
     try:
-        repository.list(1, 0, None)
+        repository.check_writable()
         missing = [
             binary
-            for binary in (settings.ffmpeg_binary, settings.ffprobe_binary)
+            for binary in (
+                settings.ffmpeg_binary,
+                settings.ffprobe_binary,
+                "powershell" if os.name == "nt" else "espeak-ng",
+            )
             if not shutil.which(binary)
         ]
         if missing:
             raise RuntimeError(f"Missing media binaries: {', '.join(missing)}")
+        if not processor.is_healthy:
+            raise RuntimeError("Background worker pool is not healthy")
+        with tempfile.NamedTemporaryFile(dir=settings.artifact_dir, prefix=".ready-") as probe:
+            probe.write(b"ok")
+            probe.flush()
         return {"status": "ready", "queue_depth": repository.queue_depth()}
     except Exception as exc:
+        logging.getLogger("api").exception("readiness_check_failed", extra={"error": str(exc)})
         raise HTTPException(
-            status_code=503, detail={"code": "NOT_READY", "message": str(exc)}
+            status_code=503,
+            detail={
+                "code": "NOT_READY",
+                "message": "One or more service dependencies are unavailable",
+            },
         ) from exc
 
 
@@ -399,7 +453,7 @@ def metrics():
 
 @app.get("/docs", response_class=HTMLResponse, include_in_schema=False)
 def scalar_docs():
-    return """<!doctype html><html><head><title>Chemistry Video API</title><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'></head><body><script id='api-reference' data-url='/openapi.json'></script><script src='https://cdn.jsdelivr.net/npm/@scalar/api-reference'></script></body></html>"""
+    return """<!doctype html><html><head><title>Chemistry Video API</title><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'></head><body><script id='api-reference' data-url='/openapi.json'></script><script src='https://cdn.jsdelivr.net/npm/@scalar/api-reference@1.62.5'></script></body></html>"""
 
 
 @app.get("/swagger", include_in_schema=False)
@@ -411,7 +465,7 @@ def swagger_fallback():
 def root():
     return {
         "service": settings.app_name,
-        "version": "1.0.0",
+        "version": __version__,
         "docs": "/docs",
         "health": "/health/ready",
     }
@@ -419,4 +473,4 @@ def root():
 
 # Instrument only after application middleware/routes exist so the active span
 # surrounds request logging and response correlation headers.
-configure_telemetry(app, settings)
+telemetry_provider = configure_telemetry(app, settings)

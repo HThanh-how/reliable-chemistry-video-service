@@ -47,7 +47,7 @@ Supported scope:
 
 Nearby wording is accepted by a deliberately small resolver. Other topics return a structured `422 UNSUPPORTED_TOPIC` rather than silently generating weak content.
 
-Every accepted job exposes an auditable classification block with classifier version, confidence, and reason. Exact canonical queries score `1.0`; reviewed intent-rule matches score `0.95`. The `TopicClassifier` protocol is the extension point for an embedding or LLM classifier without coupling routing to provider code.
+Every accepted job exposes an auditable classification block with classifier version, confidence, and reason. Exact canonical queries score `1.0`; reviewed token-and-intent rule matches score `0.95`. The `TopicClassifier` protocol is the extension point for an embedding or LLM classifier without coupling routing to provider code.
 
 ## Test and quality checks
 
@@ -56,7 +56,7 @@ pytest
 ruff check .
 ```
 
-The API also exposes `/health/live`, `/health/ready`, and Prometheus-format `/metrics`. Readiness verifies persistence and the media toolchain. Set `API_KEY` to require the OpenAPI-documented `X-API-Key` on video endpoints. Jobs use collision-resistant UUID v4 identifiers (`vid_...`); requests use separate `req_...` correlation IDs. OpenTelemetry accepts W3C `traceparent`, emits `X-Trace-ID`, enriches JSON logs with `trace_id`/`span_id`, and exports spans over OTLP HTTP when `OTEL_EXPORTER_OTLP_ENDPOINT` is configured.
+The API also exposes `/health/live`, `/health/ready`, and Prometheus-format `/metrics`. Readiness verifies writable persistence and artifact storage, live workers, and the FFmpeg/TTS toolchain; operational responses are never cacheable. Set `API_KEY` to require the OpenAPI-documented `X-API-Key` on video endpoints. Jobs use collision-resistant UUID v4 identifiers (`vid_...`); requests use separate `req_...` correlation IDs. OpenTelemetry accepts W3C `traceparent`, emits `X-Trace-ID`, enriches JSON logs with `trace_id`/`span_id`, and exports spans over OTLP HTTP when `OTEL_EXPORTER_OTLP_ENDPOINT` is configured with either a collector base URL or a full `/v1/traces` URL.
 
 ## Architecture
 
@@ -79,7 +79,7 @@ HTTP / OpenAPI
                               local artifact store
 ```
 
-Lifecycle: `queued -> processing -> completed | failed`. Submission is idempotent when the client provides `Idempotency-Key`. SQLite makes state survive restarts; startup requeues interrupted jobs. Workers claim queued rows inside an immediate transaction, closing the persist-before-enqueue loss window and preventing duplicate claims. The worker pool has bounded concurrency and performs up to three attempts with exponential backoff and jitter. A completed artifact is published only after ffprobe confirms both video and audio streams.
+Lifecycle: `queued -> processing -> completed | failed`. Submission is idempotent when the client provides `Idempotency-Key`; the key is bound to a request fingerprint, and reuse for a different request returns `409 IDEMPOTENCY_KEY_REUSED`. SQLite makes state survive restarts; startup requeues interrupted jobs. Workers claim queued rows inside an immediate transaction, closing the persist-before-enqueue loss window and preventing duplicate claims. The worker pool has bounded concurrency and performs up to three persisted attempts with exponential backoff and jitter. A completed artifact is published only after ffprobe confirms both video and audio streams.
 
 Boundaries are intentionally explicit:
 
@@ -115,4 +115,4 @@ See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for tradeoffs, scaling path, 
 
 ## Optional enterprise blueprint
 
-[`enterprise-reference`](enterprise-reference) contains a deliberately non-default production evolution pack: normalized PostgreSQL/outbox schema, AsyncAPI broker contract, hardened Kubernetes API/worker manifests, autoscaling/disruption/network policies, and an OpenTelemetry Collector pipeline. It is kept outside the runnable challenge slice so reviewers can inspect the scaling design without forcing unnecessary infrastructure into the demo.
+[`enterprise-reference`](enterprise-reference) contains a deliberately non-default production evolution pack: normalized PostgreSQL/outbox schema, an AsyncAPI broker contract, a Kubernetes deployment design gate, and an OpenTelemetry Collector pipeline. It is kept outside the runnable challenge slice so reviewers can inspect the scaling design without mistaking placeholder infrastructure for a deployable production stack.
